@@ -746,5 +746,41 @@ console.log('23) delete_range：只删指定段/节，其余不动');
   check('缺 target 报错', noTarget.success === false);
 }
 
+console.log('24) replace_range：先插新内容、再删旧内容，其余不动');
+{
+  const run = (body) => worker.fetch(makeRequest('POST', 'https://test/', { body: { action: 'replace_range', document_id: 'doc_precise', ...body } }), env).then((x) => x.json());
+  const insertIdx = () => calls.findIndex((c) => c.method === 'POST' && c.u.includes('/descendant'));
+  const deleteIdx = () => calls.findIndex((c) => c.method === 'DELETE' && c.u.includes('batch_delete'));
+
+  calls.length = 0;
+  let d = await run({ target: '第二章正文', content: '新正文' });
+  check('replace_range 单段返回 success', d.success === true && d.action === 'replace_range' && d.replaced_count === 1);
+  check('新内容插在旧段之后（index=4）', calls.some((c) => c.method === 'POST' && c.u.includes('/descendant') && c.body.index === 4));
+  check('旧段删除区间为 [3,4)', calls.some((c) => c.method === 'DELETE' && c.body.start_index === 3 && c.body.end_index === 4));
+  check('先插入后删除', insertIdx() >= 0 && deleteIdx() > insertIdx());
+
+  calls.length = 0;
+  d = await run({ target: '第二章', content: '新标题' });
+  check('标题默认只替换这一块', d.success === true && d.replaced_count === 1 && calls.some((c) => c.method === 'DELETE' && c.body.start_index === 2 && c.body.end_index === 3));
+
+  calls.length = 0;
+  d = await run({ target: '第二章', content: '## 新第二章\n\n新正文', mode: 'section' });
+  check('mode=section 替换整节 [2,4)', d.success === true && d.replaced_count === 2 && calls.some((c) => c.method === 'DELETE' && c.body.start_index === 2 && c.body.end_index === 4));
+  check('整节替换时新内容插在节后（index=4）', calls.some((c) => c.method === 'POST' && c.u.includes('/descendant') && c.body.index === 4));
+
+  calls.length = 0;
+  d = await run({ target: '第三章正文', content: '新结尾' });
+  check('替换最后一块时追加到末尾（index=-1）', d.success === true && calls.some((c) => c.method === 'POST' && c.u.includes('/descendant') && c.body.index === -1));
+
+  calls.length = 0;
+  d = await run({ target: '没有这段', content: 'x' });
+  check('找不到目标则拒绝，不插也不删', d.success === false && insertIdx() < 0 && deleteIdx() < 0);
+
+  d = await run({ target: '第二章正文' });
+  check('缺 content 报错', d.success === false);
+  d = await run({ content: 'x' });
+  check('缺 target 报错', d.success === false);
+}
+
 console.log(`\n结果：${pass} 通过，${fail} 失败`);
 process.exit(fail > 0 ? 1 : 0);

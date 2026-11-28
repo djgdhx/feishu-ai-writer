@@ -38,8 +38,12 @@
 
 | 分类 | action | 说明 |
 |:---|:---|:---|
-| 📝 **文档** | `create` `append` `replace` `delete` `read` | 新建、追加、覆盖、删除、读回 Markdown |
-| 🎯 **定点编辑** | `insert_after` `delete_range` | 插到指定标题下方、删某段或某节。**找不到锚点会拒绝**，不会悄悄改成文末追加或整篇覆盖 |
+| 📝 **文档** | `create` `append` `replace` `delete` `read` | 新建、追加、覆盖、删除、读回 Markdown。覆盖（`replace`）先写新内容、再从后往前删旧内容，写入失败时原文不动 |
+| 🎯 **定点编辑** | `insert_after` `delete_range` `replace_range` | 插到指定标题下方、删某段或某节、把某段（或整节）换成新内容。**找不到锚点会拒绝**，不会悄悄改成文末追加或整篇覆盖；替换时先插新内容再删旧内容，图片和画板不受影响 |
+| 🕘 **历史版本** | `history_list` `history_revert` `history_revert_status` | 查看历史版本，恢复到某个版本；恢复本身会生成新版本，可以再恢复回去 |
+| 💬 **评论** | `comment_list` `comment_add` `comment_reply` | 读取评论、添加全文评论或挂在某一段上的评论、回复评论 |
+| 📁 **文件夹与移动** | `folder_create` `move` `move_status` | 新建文件夹，把文档或文件夹移到另一个文件夹 |
+| 📤 **导出** | `doc_export` `doc_export_status` `doc_export_download` | 把文档导出为 PDF 或 Word 并下载（单个文件最大 8 MB） |
 | 🔍 **查找** | `search` `list` | 按文档名搜索、列出云盘文件 |
 | 🖼️ **画板** | `board_create` `board_update` `board_read` | 用 Mermaid / PlantUML / SVG 画流程图、架构图、时序图 |
 | 📊 **多维表格** | `base_create` `base_list` `base_*` | 创建、查找和定位多维表格，管理数据表、字段、视图与记录，导入和导出文件。详见[功能说明与验收标准](docs/base-feature.md) |
@@ -191,6 +195,7 @@ feishu-ai-writer/
 ├── worker/
 │   ├── worker.js            Worker 主入口
 │   ├── base.js              多维表格功能
+│   ├── docs-extra.js        历史版本、评论、文件夹与移动、导出 PDF/Word
 │   ├── wrangler.toml        部署配置，KV id 需自己填
 │   └── package.json
 ├── skills/                  技能模板（含 {{占位符}}）
@@ -205,8 +210,10 @@ feishu-ai-writer/
 │   ├── permissions.json     权限批量导入 JSON
 │   └── base-feature.md      多维表格使用说明与验收标准
 ├── test/
-│   ├── test-smoke.mjs       原有功能测试（模拟飞书接口）129 个断言
-│   └── test-base.mjs        多维表格测试（模拟飞书接口）27 个断言
+│   ├── test-smoke.mjs       文档、画板、定点编辑测试（模拟飞书接口）140 个断言
+│   ├── test-base.mjs        多维表格测试（模拟飞书接口）35 个断言
+│   ├── test-extra.mjs       历史版本、评论、文件夹与移动、导出测试（模拟飞书接口）33 个断言
+│   └── test-replace.mjs     替换全文的长文档测试（模拟飞书真实删除效果）22 个断言
 └── .env.example
 ```
 
@@ -244,7 +251,7 @@ curl -X POST "https://你的Worker域名/" \
 
 </details>
 
-**原有文档操作的字段说明**见任一 [`SKILL.md`](skills/claude/SKILL.md)。
+**原有文档操作的字段说明**见任一 [`SKILL.md`](skills/claude/SKILL.md)。定点替换、历史版本、评论、文件夹与移动、导出的参数见 `SKILL.md` 里的「扩展功能」一节。
 
 **多维表格的 action、参数、导入导出流程和验收标准**见 [`docs/base-feature.md`](docs/base-feature.md)。
 

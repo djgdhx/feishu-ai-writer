@@ -1,4 +1,5 @@
 import { BASE_ACTIONS, handleBaseAction } from './base.js';
+import { EXTRA_ACTIONS, handleExtraAction } from './docs-extra.js';
 
 /**
  * AI 对话总结写入飞书在线文档 — Cloudflare Worker
@@ -122,12 +123,13 @@ export default {
         return json({
           success: true,
           service: 'ai-feishu-writer',
-          usage: 'POST /，JSON body: { action: create|append|replace|delete|read|search|list|board_create|board_update|board_read|insert_after|delete_range|base_*, ... }',
+          usage: 'POST /，JSON body: { action: create|append|replace|delete|read|search|list|board_create|board_update|board_read|insert_after|delete_range|replace_range|history_*|comment_*|folder_create|move|move_status|doc_export*|base_*, ... }',
           read: 'action=read 时传 document_id 即可，接口返回该文档的 Markdown 正文（content 字段）',
           search: 'action=search 按名字/关键词查找文档（query）；action=list 列出云盘文件（folder_token 可空=根目录）',
           board: 'action=board_create / board_update / board_read 操作文档内画板（Mermaid/PlantUML/SVG）',
           base: 'action=base_create/base_list/base_get/base_table_*/base_field_*/base_view_*/base_record_*/base_import*/base_export* 操作多维表格',
-          precise: 'insert_after 插到锚点下方；delete_range 删除指定段/节。必须提供 after/target 或 block_id。找不到锚点不会改文档，也不会改成 append/replace',
+          precise: 'insert_after 插到锚点下方；delete_range 删除指定段/节；replace_range 把指定段（mode=section 时整节）替换为新内容。必须提供 after/target 或 block_id。找不到锚点不会改文档，也不会改成 append/replace',
+          extra: 'history_list/history_revert/history_revert_status 历史版本；comment_list/comment_add/comment_reply 评论；folder_create/move/move_status 文件夹与移动；doc_export/doc_export_status/doc_export_download 导出 PDF/Word',
           auth: 'GET /auth/status 查看授权，GET /auth/start 开始授权',
           identity: '优先用户身份；用户授权失效时默认用应用身份兜底（响应带 identity=app / fallback=true / auth_url，并自动把 OWNER_OPEN_ID 加成可管理）；设 ALLOW_APP_FALLBACK=false 可关闭兜底',
         });
@@ -196,8 +198,8 @@ export default {
 const WRITE_ACTIONS = ['create', 'append', 'replace', 'delete', 'read'];
 const DISCOVERY_ACTIONS = ['search', 'list'];
 const BOARD_ACTIONS = ['board_create', 'board_update', 'board_read'];
-const PRECISE_ACTIONS = ['insert_after', 'delete_range'];
-const ALL_ACTIONS = [...WRITE_ACTIONS, ...DISCOVERY_ACTIONS, ...BOARD_ACTIONS, ...PRECISE_ACTIONS, ...BASE_ACTIONS];
+const PRECISE_ACTIONS = ['insert_after', 'delete_range', 'replace_range'];
+const ALL_ACTIONS = [...WRITE_ACTIONS, ...DISCOVERY_ACTIONS, ...BOARD_ACTIONS, ...PRECISE_ACTIONS, ...BASE_ACTIONS, ...EXTRA_ACTIONS];
 
 /**
  * 统一入口：校验参数 -> 执行 create / append / replace / delete / read / search / list / board_*
@@ -218,12 +220,13 @@ async function handleWrite(env, body = {}) {
   const isBoardAction = BOARD_ACTIONS.includes(action);
   const isDiscovery = DISCOVERY_ACTIONS.includes(action);
   const isBaseAction = BASE_ACTIONS.includes(action);
+  const isExtraAction = EXTRA_ACTIONS.includes(action);
 
   // format：文档写入用 markdown/html；画板写入用 mermaid/plantuml/svg/raw
   if (format === undefined || format === null) {
     format = isBoardAction ? 'mermaid' : 'markdown';
   }
-  if (!isBoardAction && !isDiscovery && !isBaseAction && format !== 'markdown' && format !== 'html') {
+  if (!isBoardAction && !isDiscovery && !isBaseAction && !isExtraAction && format !== 'markdown' && format !== 'html') {
     return { success: false, message: 'format 必须是 markdown / html 之一' };
   }
   if (isBoardAction && action !== 'board_read') {
@@ -233,7 +236,7 @@ async function handleWrite(env, body = {}) {
     }
   }
 
-  const needsContent = action === 'create' || action === 'append' || action === 'replace' || action === 'board_update' || action === 'insert_after';
+  const needsContent = action === 'create' || action === 'append' || action === 'replace' || action === 'board_update' || action === 'insert_after' || action === 'replace_range';
   if (needsContent && (typeof content !== 'string' || !content.trim())) {
     return { success: false, message: 'content 不能为空' };
   }
@@ -250,7 +253,7 @@ async function handleWrite(env, body = {}) {
   if (whiteboard_id) {
     whiteboard_id = extractWhiteboardId(whiteboard_id);
   }
-  if ((action === 'append' || action === 'replace' || action === 'delete' || action === 'read' || action === 'insert_after' || action === 'delete_range') && !document_id) {
+  if ((action === 'append' || action === 'replace' || action === 'delete' || action === 'read' || action === 'insert_after' || action === 'delete_range' || action === 'replace_range') && !document_id) {
     return { success: false, message: `${action} 操作必须提供 document_id 或文档链接` };
   }
   if (action === 'board_update' && !whiteboard_id && !document_id) {
@@ -294,6 +297,25 @@ async function handleWrite(env, body = {}) {
     });
   }
 
+  if (isExtraAction) {
+    return await handleExtraAction(env, body, {
+      token: docToken, identity,
+      api: (path, options) => feishuFetch(env, path, options),
+      docId: (input) => extractDocumentId(input),
+      docUrl: (id) => `${env.DOC_URL_PREFIX || 'https://feishu.cn/docx/'}${id}`,
+      locateBlock: async (documentId, { target: text, block_id: id, occurrence: occ }) => {
+        const byId = await listAllBlocks(env, docToken, documentId);
+        const found = findAnchor(byId, documentId, { block_id: id, text, occurrence: occ });
+        return found.ok
+          ? { ok: true, block_id: found.block.block_id, text: found.text }
+          : { ok: false, message: found.message, matches: found.matches };
+      },
+      download: (path, token) => fetch(`${env.FEISHU_BASE_URL || FEISHU_DEFAULT_BASE}${path}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      }),
+    });
+  }
+
   // ---- 搜索 / 列出文档 ----
   if (action === 'search') {
     return await handleSearch(env, docToken, {
@@ -321,8 +343,8 @@ async function handleWrite(env, body = {}) {
     });
   }
 
-  // ---- 定点插入 / 定点删除（独立分支，不走 create/append/replace）----
-  if (action === 'insert_after' || action === 'delete_range') {
+  // ---- 定点插入 / 定点删除 / 定点替换（独立分支，不走 create/append/replace）----
+  if (action === 'insert_after' || action === 'delete_range' || action === 'replace_range') {
     return await handlePreciseEdit(env, {
       action, content, document_id, format,
       after, after_block_id, block_id, target, occurrence, mode,
@@ -379,12 +401,13 @@ async function handleWrite(env, body = {}) {
     }
   }
 
-  // ---- 替换前先清空全文 ----
+  // ---- replace：先记下旧内容的第一层块，新内容写成功后再删旧的（写失败时原文仍在）----
+  let oldTopIds = null;
   if (action === 'replace') {
-    await clearDocument(env, docToken, documentId);
+    oldTopIds = await listTopLevelIds(env, docToken, documentId);
   }
 
-  // ---- 写入内容（append 会追加到文档末尾）----
+  // ---- 写入内容（append / replace 都追加到文档末尾）----
   if (blocks.length > 0) {
     await insertBlocks(env, docToken, documentId, blocks, firstLevelIds);
     // 图片：飞书正确时序 = 先建 image 块 → 上传素材（parent_node=真实块id）→ replace_image 设 token。
@@ -396,6 +419,35 @@ async function handleWrite(env, body = {}) {
 
   // 飞书新版 docx API 不返回 url 字段，这里统一拼接文档链接
   const url = `${env.DOC_URL_PREFIX || 'https://feishu.cn/docx/'}${documentId}`;
+
+  // ---- replace：删除旧内容（开头 oldTopIds.length 块）----
+  if (action === 'replace' && oldTopIds.length > 0) {
+    const replaceFail = (message, extra = {}) => ({
+      success: false, action, document_id: documentId, url, identity,
+      inserted: blocks.length > 0, old_block_count: oldTopIds.length, message, ...extra,
+    });
+    // 删除前核对：开头那些块必须还是原来的旧内容，否则说明期间有人改过文档，停止删除以免误删
+    const nowIds = await listTopLevelIds(env, docToken, documentId);
+    const unchanged = oldTopIds.every((id, i) => nowIds[i] === id);
+    if (!unchanged) {
+      return replaceFail('新内容已写到文档末尾，但旧内容在此期间被改动过，为避免误删已停止删除旧内容。请打开文档手动删除开头的旧内容，或稍后重试');
+    }
+    try {
+      await deleteTopLevelRange(env, docToken, documentId, 0, oldTopIds.length);
+    } catch (err) {
+      let remaining = null;
+      try {
+        const left = new Set(await listTopLevelIds(env, docToken, documentId));
+        remaining = oldTopIds.filter((id) => left.has(id)).length;
+      } catch { /* 统计失败不影响报错 */ }
+      return replaceFail(
+        `新内容已写到文档末尾，但删除旧内容时出错（${err.message}）。` +
+          (remaining === null ? '' : `旧内容还剩 ${remaining} 段在文档开头，`) +
+          '文档里暂时同时有新旧两份内容，可重试或手动删除开头的旧内容',
+        { old_remaining: remaining }
+      );
+    }
+  }
 
   const actionText = action === 'create' ? '已创建并写入' : action === 'append' ? '已追加到' : '已替换';
   const result = {
@@ -2439,32 +2491,44 @@ async function insertBlocks(env, token, documentId, blocks, firstLevelIds, opts 
  * 清空文档全部内容（replace 前调用）
  */
 async function clearDocument(env, token, documentId) {
-  const rootBlockId = documentId;
+  const ids = await listTopLevelIds(env, token, documentId);
+  if (ids.length > 0) await deleteTopLevelRange(env, token, documentId, 0, ids.length);
+}
 
-  // 先统计根块下子块总数（分页拉取）
-  let count = 0;
+/** 按顺序列出根块下第一层子块的 block_id（分页拉取） */
+async function listTopLevelIds(env, token, documentId) {
+  const ids = [];
   let pageToken = '';
   do {
     const query = pageToken ? `?page_size=500&page_token=${encodeURIComponent(pageToken)}` : '?page_size=500';
     const data = await feishuFetch(
       env,
-      `/open-apis/docx/v1/documents/${documentId}/blocks/${rootBlockId}/children${query}`,
+      `/open-apis/docx/v1/documents/${documentId}/blocks/${documentId}/children${query}`,
       { token }
     );
-    count += (data.data.items || []).length;
+    for (const it of data.data.items || []) ids.push(it.block_id);
     pageToken = data.data.has_more ? data.data.page_token : '';
   } while (pageToken);
+  return ids;
+}
 
-  if (count === 0) return;
-
-  // 批量删除，单次上限 50（end_index 为开区间）
-  for (let start = 0; start < count; start += CREATE_CHILDREN_LIMIT) {
-    const end = Math.min(start + CREATE_CHILDREN_LIMIT, count);
+/**
+ * 删除根块下第一层 [start, end) 区间。
+ * 必须从后往前删：每删一批，后面的块会整体前移；从后往前删，前面块的位置不变，不会删错。
+ * （2026-11-28 修复：原来从前往后删、下一批仍按原位置，导致隔 50 段删一批并报 1770001）
+ * 单批上限 50；批与批之间等 400ms，避开单文档编辑限频。
+ */
+async function deleteTopLevelRange(env, token, documentId, start, end) {
+  let hi = end;
+  while (hi > start) {
+    const lo = Math.max(start, hi - CREATE_CHILDREN_LIMIT);
     await feishuFetch(
       env,
-      `/open-apis/docx/v1/documents/${documentId}/blocks/${rootBlockId}/children/batch_delete`,
-      { method: 'DELETE', body: { start_index: start, end_index: end }, token }
+      `/open-apis/docx/v1/documents/${documentId}/blocks/${documentId}/children/batch_delete`,
+      { method: 'DELETE', body: { start_index: lo, end_index: hi }, token }
     );
+    hi = lo;
+    if (hi > start) await sleep(400);
   }
 }
 
@@ -2517,7 +2581,7 @@ async function handlePreciseEdit(env, ctx) {
       identity,
       message: action === 'insert_after'
         ? 'insert_after 必须提供 after（锚点原文）或 after_block_id / block_id。找不到锚点时不会改文档'
-        : 'delete_range 必须提供 target（段落/标题原文）或 block_id。找不到目标时不会改文档',
+        : `${action} 必须提供 target（段落/标题原文）或 block_id。找不到目标时不会改文档`,
     };
   }
 
@@ -2551,6 +2615,44 @@ async function handlePreciseEdit(env, ctx) {
       url,
       identity,
       message: `已找到锚点「${found.text}」，但它不在父块子列表中，拒绝改文档`,
+    };
+  }
+
+  if (action === 'replace_range') {
+    // 默认只替换这一块；mode=section 时替换整节（标题到下一同级标题之前）。
+    // 顺序：先把新内容插到旧内容之后，成功后再删旧内容；插入失败时原文完全不动。
+    const replaceMode = mode === 'section' || mode === 'auto' ? mode : 'block';
+    let endIdx = idx;
+    const level = headingLevel(anchor.block_type);
+    if (replaceMode === 'section' || (replaceMode === 'auto' && level > 0)) {
+      for (let i = idx + 1; i < childIds.length; i++) {
+        const lv = headingLevel(byId.get(childIds[i])?.block_type);
+        if (!level ? lv : (lv && lv <= level)) break;
+        endIdx = i;
+      }
+    }
+    const { blocks, firstLevelIds } = await convertContent(env, convertToken, content, format);
+    if (blocks.length === 0) {
+      return { success: false, action, document_id, url, identity, message: '新内容转换后为空，原文未改' };
+    }
+    if (format === 'html') await enrichHtmlBlocks(env, docToken, blocks, content);
+    const insertIndex = endIdx + 1 >= childIds.length ? -1 : endIdx + 1;
+    await insertBlocks(env, docToken, document_id, blocks, firstLevelIds, { parent_id: parentId, index: insertIndex });
+    if (format === 'html') await hydrateAndPatchImages(env, docToken, document_id, blocks, content);
+    const replaced = childIds.slice(idx, endIdx + 1).map((id) => ({ block_id: id, text: blockPlainText(byId.get(id)) }));
+    try {
+      await deleteChildRange(env, docToken, document_id, parentId, idx, endIdx + 1);
+    } catch (err) {
+      return {
+        success: false, action, document_id, url, identity, inserted: true, replaced_count: 0,
+        message: `新内容已插入到「${found.text}」之后，但删除旧内容失败（${err.message}）；文档里新旧内容同时存在，请用 delete_range 删除旧内容`,
+      };
+    }
+    return {
+      success: true, action, document_id, url, identity,
+      block_count: blocks.length, replaced_count: replaced.length, replaced,
+      anchor: { block_id: anchor.block_id, text: found.text },
+      message: `已把「${found.text}」起共 ${replaced.length} 个块替换为新内容，其余内容未动`,
     };
   }
 

@@ -23,6 +23,11 @@ paths:
         - base_table_* / base_field_* / base_view_*：管理数据表、字段和视图
         - base_record_*：列出、筛选、新增或修改记录
         - base_import / base_import_status / base_export / base_export_status / base_export_download：文件导入导出
+        - insert_after / delete_range / replace_range：在指定段落下方插入、删除指定段落或整节、把指定段落替换成新内容（其余内容不动）
+        - history_list / history_revert / history_revert_status：查看历史版本、恢复到某个版本（恢复前须向用户确认）
+        - comment_list / comment_add / comment_reply：读取评论、添加全文或段落评论、回复评论
+        - folder_create / move / move_status：新建文件夹、移动文档或文件夹
+        - doc_export / doc_export_status / doc_export_download：把文档导出为 PDF 或 Word 并下载
         document_id 可以是纯 ID 或完整飞书文档链接。
         优先使用飞书用户身份。用户授权失效且服务端允许兜底时，可能返回 identity=app；应展示 auth_url 并告知用户资源归应用所有。若返回 USER_AUTH_REQUIRED，应停止操作并向用户展示 auth_url。
       requestBody:
@@ -70,7 +75,20 @@ paths:
                     - base_export
                     - base_export_status
                     - base_export_download
-                  description: create=新建文档；append=追加；replace=替换全文；delete=删除文档；read=读取正文；search=按名字搜索；list=列出云盘文件；board_create=创建画板；board_update=更新画板；board_read=读取画板；insert_after=插到指定位置下方；delete_range=删除指定段或节
+                    - replace_range
+                    - history_list
+                    - history_revert
+                    - history_revert_status
+                    - comment_list
+                    - comment_add
+                    - comment_reply
+                    - folder_create
+                    - move
+                    - move_status
+                    - doc_export
+                    - doc_export_status
+                    - doc_export_download
+                  description: create=新建文档；append=追加；replace=替换全文；delete=删除文档；read=读取正文；search=按名字搜索；list=列出云盘文件；board_create=创建画板；board_update=更新画板；board_read=读取画板；insert_after=插到指定位置下方；delete_range=删除指定段或节；replace_range=把指定段替换为新内容；history_list=列出历史版本；history_revert=恢复到历史版本；history_revert_status=查恢复进度；comment_list=读取评论；comment_add=添加评论；comment_reply=回复评论；folder_create=新建文件夹；move=移动文档或文件夹；move_status=查移动进度；doc_export=导出 PDF/Word；doc_export_status=查导出进度；doc_export_download=下载导出文件
                 format:
                   type: string
                   enum:
@@ -83,7 +101,7 @@ paths:
                   description: 文档写入用 markdown/html；画板写入用 mermaid/plantuml/svg/raw
                 content:
                   type: string
-                  description: 文档正文或画板源码（delete/read/search/list/board_read 不需要；board_create 可省略）
+                  description: 文档正文、画板源码，或评论/回复文字（comment_add、comment_reply）。replace_range 时为替换后的新内容（delete/read/search/list/board_read 不需要；board_create 可省略）
                 title:
                   type: string
                   description: 新建文档标题（create，或 board_create 未指定 document_id 时）
@@ -101,13 +119,13 @@ paths:
                   description: 逗号分隔类型，如 docx,sheet,bitable,wiki
                 folder_token:
                   type: string
-                  description: 文件夹标识；base_create 不填时在当前身份的云盘根目录创建
+                  description: 文件夹标识或链接；base_create / folder_create 不填时在当前身份的云盘根目录创建；move 时为目标文件夹（填 root 表示云盘根目录）
                 with_location:
                   type: boolean
                   description: base_list 是否查询云盘位置；无法确认时返回 location_status=unresolved
                 name:
                   type: string
-                  description: 多维表格、数据表或视图名称
+                  description: 多维表格、数据表、视图或文件夹（folder_create）的名称
                 app_token:
                   type: string
                   description: 多维表格标识或完整链接
@@ -152,8 +170,8 @@ paths:
                     type: object
                 file_extension:
                   type: string
-                  enum: [xlsx, csv, base]
-                  description: 导入或导出的文件格式
+                  enum: [xlsx, csv, base, pdf, docx]
+                  description: 导入或导出的文件格式。多维表格用 xlsx/csv/base；doc_export 导出文档用 pdf 或 docx（Word）
                 file_name:
                   type: string
                   description: 导入文件名，后缀须与 file_extension 一致
@@ -162,10 +180,10 @@ paths:
                   description: 导入文件内容；导入文件最大 8 MB
                 ticket:
                   type: string
-                  description: 查询导入或导出任务状态的标识；导出状态还须传原 app_token
+                  description: 查询导入或导出任务状态的标识；多维表格导出状态还须传原 app_token，doc_export_status 还须传 document_id
                 file_token:
                   type: string
-                  description: 导出完成后用于下载的文件标识
+                  description: 导出完成后用于下载的文件标识；move 时也可用它指定要移动的文件或文件夹
                 only_schema:
                   type: boolean
                   description: 导出 base 格式时是否只导出结构
@@ -195,10 +213,10 @@ paths:
                   description: insert_after 的锚点原文（标题或段落）；找不到则拒绝写入，不会改成文末追加
                 target:
                   type: string
-                  description: delete_range 要删除的标题或段落原文；找不到则拒绝删除
+                  description: delete_range / replace_range 要删除或替换的标题或段落原文；comment_add 要评论的段落原文。找不到则拒绝操作
                 block_id:
                   type: string
-                  description: 已知块 ID 时直接定位（insert_after / delete_range）
+                  description: 已知块 ID 时直接定位（insert_after / delete_range / replace_range / comment_add）
                 after_block_id:
                   type: string
                   description: insert_after 的锚点块 ID
@@ -211,7 +229,27 @@ paths:
                     - block
                     - section
                     - auto
-                  description: delete_range 删除范围。block=只删这一块；section=从标题删到下一同级标题前；auto=标题按节、段落按块
+                  description: delete_range / replace_range 的范围。block=只处理这一块；section=从标题到下一同级标题前；auto=标题按节、段落按块。delete_range 默认 auto，replace_range 默认 block
+                history_version_id:
+                  type: string
+                  description: history_revert 要恢复到的版本号，来自 history_list
+                task_id:
+                  type: string
+                  description: history_revert_status 或 move_status 查询用的任务号
+                comment_id:
+                  type: string
+                  description: comment_reply 要回复的评论 ID，来自 comment_list
+                solved:
+                  type: string
+                  enum: ["false", "true", "all"]
+                  description: comment_list 筛选。false=未解决（默认）；true=已解决；all=全部
+                whole:
+                  type: boolean
+                  description: comment_list 时 true=只看全文评论，false=只看划词评论；不填都看
+                type:
+                  type: string
+                  enum: [docx, doc, sheet, bitable, mindnote, slides, file, folder]
+                  description: move 时被移动对象的类型，默认 docx；移动文件夹填 folder
       responses:
         "200":
           description: 成功

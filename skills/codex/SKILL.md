@@ -1,6 +1,6 @@
 ---
 name: feishu-doc-writer
-description: 调用 HTTP API 操作飞书在线文档、画板与多维表格。支持创建和查找多维表格、筛选记录、导入导出文件。这是工具技能，必须实际发送 HTTP 请求。
+description: 调用 HTTP API 操作飞书在线文档、画板与多维表格：新建/追加/替换/删除/读取文档，定点插入、删除、替换指定段落，按名字搜索或列出云盘文档，创建/更新/读取画板，读取和添加评论，新建文件夹与移动文档，导出 PDF/Word，查看与恢复历史版本，以及多维表格的创建、查找、记录筛选和文件导入导出。这是工具技能，必须实际发送 HTTP 请求。
 ---
 
 ## 删除记录与内部数据表
@@ -40,6 +40,7 @@ description: 调用 HTTP API 操作飞书在线文档、画板与多维表格。
   - 定点：`insert_after`（插到指定位置下方）/ `delete_range`（删除指定段或节）
   - 查找：`search`（按名字/关键词找文档）/ `list`（列出云盘文件）
   - 画板：`board_create` / `board_update` / `board_read`
+  - 扩展：`replace_range`（定点替换）/ `history_list` / `history_revert` / `history_revert_status` / `comment_list` / `comment_add` / `comment_reply` / `folder_create` / `move` / `move_status` / `doc_export` / `doc_export_status` / `doc_export_download`（参数见下方「扩展功能」）
 - `after`：`insert_after` 的锚点原文（标题或段落全文）；也可用于 `delete_range`
 - `target`：`delete_range` 要删的标题/段落原文
 - `block_id` / `after_block_id`：已知块 ID 时直接定位
@@ -60,6 +61,46 @@ description: 调用 HTTP API 操作飞书在线文档、画板与多维表格。
 - `whiteboard_id`：画板 token（`board_update` / `board_read`；也可只给 `document_id` 自动定位）
 - `overwrite`：`board_update` 是否先清空再写，默认 true
 - `width` / `height`：`board_create` 画板尺寸，默认 800×450
+
+## 扩展功能（2026-11-28 新增）
+
+同一个 `POST /` 接口，换 `action` 即可，请求头与上面相同。`document_id` 可传完整文档链接。
+
+### 定点替换
+- `replace_range`：把指定段落换成新内容，其余内容（包括图片、画板）不动。传 `document_id`、`content`，以及 `target`（要替换的标题或段落原文）或 `block_id`；可选 `occurrence`（原文出现多处时取第几处）、`format`（`markdown` 默认 / `html`）、`mode`（`block` 默认只换这一块 / `section` 换从标题到下一同级标题前的整节）。
+- 先插入新内容、再删除旧内容；找不到目标直接拒绝，文档不改。
+- 用户说「把某段改成……」「改掉这句话」时必须用它，**禁止**用 `replace` 整篇覆盖。
+
+### 历史版本
+- `history_list`：传 `document_id`，可选 `page_size`（最多 20）。返回 `entries`，最新的在前，每项带 `history_version_id`。
+- `history_revert`：传 `document_id` 和 `history_version_id`。恢复本身会生成新版本，可以再恢复回去。**恢复前必须向用户确认要恢复到哪个版本。**
+- `history_revert_status`：传 `document_id` 和 `task_id`；`history_revert` 返回 `finished=false` 时用它查进度。
+
+### 评论
+- `comment_list`：传 `document_id`，可选 `solved`（`false` 默认只看未解决 / `true` 已解决 / `all` 全部）、`whole`（`true` 只看全文评论 / `false` 只看划词评论）。
+- `comment_add`：传 `document_id` 和 `content`（评论文字）。带 `target`（段落原文）或 `block_id` 时评论挂在那一段上，否则是全文评论。
+- `comment_reply`：传 `document_id`、`comment_id`（先用 `comment_list` 查）和 `content`。
+
+### 文件夹与移动
+- `folder_create`：传 `name`，可选 `folder_token`（父文件夹 token 或链接；不填为云盘根目录）。
+- `move`：传 `document_id`（或 `file_token`）和 `folder_token`（目标文件夹；填 `root` 表示云盘根目录），可选 `type`（默认 `docx`；移动文件夹填 `folder`）。移动文件夹会返回 `task_id`，用 `move_status` 查进度。
+- 用户没有明确要求时，不要移动文档。
+
+### 导出 PDF / Word
+1. `doc_export`：传 `document_id` 和 `file_extension`（`pdf` 默认 / `docx` 即 Word），返回 `ticket`。
+2. `doc_export_status`：传 `document_id` 和 `ticket`，直到 `ready=true`，拿到 `file_token`。
+3. `doc_export_download`：传 `file_token`，返回 `file_base64`（Base64 编码的文件，最大 8 MB）。
+
+### 请求体示例
+
+```
+{"action":"replace_range","document_id":"https://xxx.feishu.cn/docx/Abc123","target":"要改的这一段原文","content":"改好的新内容"}
+{"action":"comment_add","document_id":"https://xxx.feishu.cn/docx/Abc123","target":"第一章","content":"这里需要补数据"}
+{"action":"folder_create","name":"2026 归档"}
+{"action":"move","document_id":"https://xxx.feishu.cn/docx/Abc123","folder_token":"文件夹token"}
+{"action":"doc_export","document_id":"https://xxx.feishu.cn/docx/Abc123","file_extension":"pdf"}
+{"action":"history_list","document_id":"https://xxx.feishu.cn/docx/Abc123"}
+```
 
 ## 身份原则
 
