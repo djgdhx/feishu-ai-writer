@@ -57,10 +57,32 @@ function detectImage(u8) {
  * deleteChildRange、findAnchor、blockPlainText、headingLevel、uploadImage
  */
 export async function handleImageInsert(form, ctx) {
-  const { documentId, url, token } = ctx;
+  let { documentId, url } = ctx;
+  const { token } = ctx;
   const field = (k) => { const v = form.get(k); return typeof v === 'string' ? v.trim() : ''; };
   const mode = field('mode') || 'insert';
-  if (mode !== 'locate' && mode !== 'insert') return fail('BAD_REQUEST', 'mode 必须是 locate 或 insert');
+  if (!['locate', 'insert', 'resolve'].includes(mode)) return fail('BAD_REQUEST', '不支持的插图操作');
+  const input = String(form.get('document') || '').trim();
+  if (/^https?:/i.test(input)) {
+    let link;
+    try { link = new URL(input); } catch { return fail('BAD_REQUEST', '请复制完整的飞书文档链接'); }
+    const path = link.pathname.match(/^\/(docx|wiki)\/([A-Za-z0-9]+)\/?$/);
+    if (!path || !/(^|\.)(feishu\.cn|larksuite\.com)$/i.test(link.hostname)) return fail('BAD_REQUEST', '请使用具体文档的 docx 或 wiki 链接');
+    documentId = path[2];
+    if (path[1] === 'wiki') {
+      let node;
+      try {
+        const result = await ctx.api('/open-apis/wiki/v2/spaces/get_node?token=' + encodeURIComponent(documentId), { token });
+        node = result.data?.node;
+      } catch (err) {
+        return fail('WIKI_LOOKUP_FAILED', '知识库链接解析失败。请核对访问权限，或粘贴正文的 /docx/ 链接。' + err.message);
+      }
+      if (node?.obj_type !== 'docx' || !/^[A-Za-z0-9]+$/.test(node.obj_token || '')) return fail('NOT_DOCX', '这个知识库节点没有指向可插图的新版文档');
+      documentId = node.obj_token;
+    }
+    url = link.origin + '/docx/' + documentId;
+  }
+  if (mode === 'resolve') return { success: true, document_id: documentId, url };
 
   // 先检查图片，再碰文档
   let image = null;

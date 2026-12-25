@@ -264,6 +264,8 @@ curl -X POST "https://你的Worker域名/" \
 
 **多维表格的 action、参数、导入导出流程和验收标准**见 [`docs/base-feature.md`](docs/base-feature.md)。
 
+知识库插图使用与普通文档相同的插图密钥。若需要支持 `/wiki/` 链接，在飞书应用开通并发布用户权限 `wiki:wiki:readonly`，再访问本服务的 `/auth/start?wiki=1` 授权。插图服务只接受指向新版文档的节点。普通 `/docx/` 链接可继续使用原授权。
+
 **授权相关接口**
 
 | 路径 | 作用 |

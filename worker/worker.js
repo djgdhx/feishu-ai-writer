@@ -210,7 +210,12 @@ export default {
 async function routeImageInsert(env, request, url) {
   const form = await request.formData().catch(() => null);
   if (!form) return json({ success: false, code: 'BAD_REQUEST', message: '请求体必须是表单格式' }, 400);
-  const documentId = extractDocumentId(form.get('document') || '');
+  const input = String(form.get('document') || '').trim();
+  let documentId = input;
+  if (/^https?:/i.test(input)) {
+    try { documentId = new URL(input).pathname.match(/^\/(?:docx|wiki)\/([A-Za-z0-9]+)\/?$/)?.[1] || ''; }
+    catch { documentId = ''; }
+  }
   if (!documentId || !/^[A-Za-z0-9]+$/.test(documentId)) {
     return json({ success: false, code: 'BAD_REQUEST', message: '文档链接不正确' }, 400);
   }
@@ -587,7 +592,7 @@ function buildAuthUrl(env, requestUrl) {
   const params = new URLSearchParams({
     app_id: env.FEISHU_APP_ID,
     redirect_uri: redirectUri,
-    scope: OAUTH_SCOPES,
+    scope: requestUrl.searchParams.get('wiki') === '1' ? OAUTH_SCOPES + ' wiki:wiki:readonly' : OAUTH_SCOPES,
     state,
   });
   return `${base}/open-apis/authen/v1/authorize?${params.toString()}`;
