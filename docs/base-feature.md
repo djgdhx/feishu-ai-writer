@@ -14,7 +14,7 @@
 
 ## 支持的操作
 
-截至 2026-10-29，共 21 项多维表格操作。根目录 `skills` 与 `GitHub发布/skills` 中四个平台的技能、两套 ChatGPT 接口清单和指令均已同步；网页版使用者仍需重新上传或更新实际安装的配置。当前用户授权已包含两项删除权限，无需重复申请。
+截至 2026-10-29，共 21 项多维表格操作。当天的部署账号已验证两项删除权限。其他账号和后续授权需单独核对，已安装的客户端也要单独更新。
 
 新增删除能力：`base_record_delete` 删除指定一行，参数为 `app_token`、`table_id`、`record_id`、`confirm_record_id`；`base_table_delete` 删除内部数据表及其记录，参数为 `app_token`、`table_id`、`confirm_table_id`。确认标识必须与目标标识完全一致。应用后台需新增 `base:record:delete` 和 `base:table:delete`（用户、应用两种身份），发布版本后重新 `/auth/start` 授权。可用 [delete-permissions.json](delete-permissions.json) 批量导入新增权限。
 
@@ -71,10 +71,9 @@
 ## 授权与上线步骤
 
 1. 在飞书开发者后台找到此 Worker 使用的自建应用。将 [`permissions.json`](permissions.json) 中新增的多维表格、导入和导出权限开通给用户与应用身份。申请开通后发布新版本；如需管理员审核，等审核通过。
-2. 打开 Worker 的 `/auth/status`，检查 `has_base_create_scope`、`has_base_read_scope`、`has_base_record_search_scope`、`has_import_scope`、`has_export_scope`。已有长期用户授权并不等于新权限自动进入旧令牌。新增权限生效后，用户打开 `/auth/start` 授权页面并同意。
-3. 运行本地测试：在 `GitHub发布` 目录执行 `node test/test-smoke.mjs` 与 `node test/test-base.mjs`。从项目根目录执行 `node_modules/.bin/wrangler.cmd deploy --dry-run`，确认打包成功。
-4. 将 `GitHub发布` 内的改动提交并推送到 GitHub。根目录的 `worker.js` 与发布目录版本仅导入路径不同；根目录部署配置使用真实 Cloudflare KV 标识，发布目录配置是模板。
-5. 从项目根目录运行 `node_modules/.bin/wrangler.cmd deploy`。上线后先检查 `GET /` 和 `/auth/status`，再在飞书中创建临时测试 Base，验证创建位置、字段、记录、查询、导出和导入。清理临时资源前核对归属和用途。
+2. 权限变更后访问 `/auth/start` 重新授权，再到 `/auth/status` 核对所需权限。查询记录看 `has_base_record_search_scope`，删除记录和内部数据表分别看 `has_base_record_delete_scope` 和 `has_base_table_delete_scope`。
+3. 在公开仓库的 `worker` 目录核对当前账号和存储编号，按[部署说明](../README.md)检查打包结果。维护原有私有环境时使用原部署目录和原有绑定。
+4. GitHub 推送与 Cloudflare 发布是两项独立操作。仅在获准上线后执行部署。上线后先检查服务和授权，再按验收范围使用专门的测试表格。
 
 ## 验收标准
 
@@ -95,7 +94,7 @@
 
 - 本地：原有文档功能 129 项测试通过；新增多维表格 27 项测试通过；Cloudflare 打包检查通过。
 - 发布：主 Worker 已部署，当前版本 `fb1a171d-921b-417a-96d6-67fe06d96934`。ChatGPT 接口规范和 Codex、Claude、Grok 使用说明已补充多维表格操作；这些说明需在相应 AI 应用中重新导入或更新，才会替换其旧配置。GitHub 代码与说明以最终提交为准。
-- MCP：独立 MCP Worker 已增加 `base` 工具，统一转发 19 种多维表格操作；详细参数见 `MCP/README.md`。MCP 健康检查与 OAuth 接线测试通过。MCP 的登录授权仍由原有机制处理。
+- 2026-10-27 的连接服务通过 `base` 工具转发当时的 19 项操作。10 月 29 日增加删除单行和内部数据表后为 21 项。
 - 线上已通过：以用户身份查找可见多维表格；在云盘根目录创建测试多维表格；创建数据表、字段、视图和记录；按 `Name = Sample` 条件搜索并找到测试记录；导出 XLSX 并下载得到有效的压缩格式文件（最近一次 8123 字节）；导入 CSV 并取得新多维表格。最后一轮测试产生的两份临时表格均已调用删除接口清理。
 - 位置查询实测：当前身份能搜到 2 个多维表格，其中 1 个可确认云盘路径；另 1 个不在当前身份可列出的云盘目录内。接口已改为明确标记其位置未确认，不猜测文件夹。
 - 权限问题已解决：首次按字段条件筛选记录得到飞书 `99991679`，明确缺少用户权限 `base:record:retrieve`。用户在开发者后台开通并发布权限后，通过 `/auth/start` 重新授权；`/auth/status` 已显示 `has_base_record_search_scope=true`，随后真实条件搜索通过。

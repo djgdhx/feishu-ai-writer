@@ -11,7 +11,7 @@
 
 [![License](https://img.shields.io/badge/License-MIT-3b82f6?style=flat-square)](LICENSE)
 [![Cloudflare Workers](https://img.shields.io/badge/Cloudflare-Workers-F38020?style=flat-square&logo=cloudflare&logoColor=white)](https://workers.cloudflare.com/)
-[![Node.js](https://img.shields.io/badge/Node.js-18+-339933?style=flat-square&logo=node.js&logoColor=white)](https://nodejs.org/)
+[![Node.js](https://img.shields.io/badge/Node.js-22+-339933?style=flat-square&logo=node.js&logoColor=white)](https://nodejs.org/)
 [![Feishu](https://img.shields.io/badge/Feishu%2FLark-Open%20Platform-00D6B9?style=flat-square)](https://open.feishu.cn/)
 [![Stars](https://img.shields.io/github/stars/djgdhx/feishu-ai-writer?style=flat-square&color=eab308)](https://github.com/djgdhx/feishu-ai-writer/stargazers)
 [![Last commit](https://img.shields.io/github/last-commit/djgdhx/feishu-ai-writer?style=flat-square&color=8b5cf6)](https://github.com/djgdhx/feishu-ai-writer/commits/main)
@@ -65,43 +65,48 @@
 
 | | |
 |:---|:---|
-| Node.js | 18 或更高 |
+| Node.js | 22 或更高，先执行 `node --version` 核对 |
 | Cloudflare | 账号一个，免费版够用 |
 | 飞书 | 账号一个，能创建企业自建应用 |
 
 ### 1️⃣ 配置飞书应用
 
-按 **[`docs/feishu-setup.md`](docs/feishu-setup.md)** 走一遍：创建应用 → 用 [`docs/permissions.json`](docs/permissions.json) **批量导入权限** → 发布版本。结束后你会拿到 **App ID** 和 **App Secret**。
+首次部署先完成[飞书配置第 1 至 2 步](docs/feishu-setup.md)，创建应用，保存应用凭据并按[权限清单](docs/permissions.json)申请权限。拿到服务域名后再做第 3 至 5 步。
 
 > ⚠️ 权限那步别省。漏了 `docx:document.block:convert` 一定报 `99991679`。
 
 ### 2️⃣ 部署 Worker
 
-```bash
+首次部署示例使用 PowerShell。已有仓库直接进入其 `worker` 目录。已有线上服务保留原来的存储编号和密钥，跳过新建配置。部署前核对当前账号和 `wrangler.toml` 中的服务名。
+
+```powershell
 git clone https://github.com/djgdhx/feishu-ai-writer.git
-cd feishu-ai-writer/worker
-npm install
-
-npx wrangler login
-
-# 创建 KV，把输出里的 id 粘进 wrangler.toml 的 kv_namespaces.id
-npx wrangler kv namespace create FEISHU_USER_TOKEN
-
-# 先部署一次，把 Worker 创建出来（此时还没密钥，调用会报错，正常）
-npx wrangler deploy
+Set-Location -LiteralPath .\feishu-ai-writer\worker
+npm.cmd install
+npx.cmd wrangler whoami
 ```
+
+尚未登录时运行 `npx.cmd wrangler login`，再核对账号。首次部署运行 `npx.cmd wrangler kv namespace create FEISHU_USER_TOKEN`，将返回的编号填入 `wrangler.toml` 对应的 `id`，再检查打包结果。
+
+```powershell
+npx.cmd wrangler deploy --dry-run
+```
+
+确认发布后，在同一目录单独运行 `npx.cmd wrangler deploy`。
 
 部署成功会输出你的 Worker 地址，形如 `https://ai-feishu-writer.你的子域.workers.dev`。**记下它，后面好几步都要用。**
 
-```bash
-# 再写入密钥（逐条执行，按提示粘贴后回车）
-npx wrangler secret put FEISHU_APP_ID
-npx wrangler secret put FEISHU_APP_SECRET
-npx wrangler secret put API_KEY        # 自己生成一串随机字符串，见「安全说明」
-npx wrangler secret put DOC_URL_PREFIX # 见下面「让返回的链接能点开」
+首次配置先设置调用密钥，再录入飞书凭据。以下流程先关闭应用代写，`ALLOW_APP_FALLBACK` 按提示输入 `false`。逐条执行，已有服务无需重置密钥。
+
+```powershell
+npx.cmd wrangler secret put API_KEY
+npx.cmd wrangler secret put ALLOW_APP_FALLBACK
+npx.cmd wrangler secret put FEISHU_APP_ID
+npx.cmd wrangler secret put FEISHU_APP_SECRET
+npx.cmd wrangler secret put DOC_URL_PREFIX
 ```
 
-> 💡 顺序别调换：`wrangler secret put` 要求 Worker 已经存在，先部署再写密钥最顺。密钥写完即时生效，不用再 deploy 一次。
+如需应用代写，先用 `npx.cmd wrangler secret put OWNER_OPEN_ID` 设置自己在当前飞书应用中的用户编号，再把 `ALLOW_APP_FALLBACK` 设为 `true`。公开版不内置个人编号。未设置此项时，应用创建的文档不会自动为你授予管理权限。浏览器插图另需 `IMAGE_KEY`，未配置时专用入口关闭。
 
 <details>
 <summary><b>让返回的链接能点开（最容易踩的坑）</b></summary>
@@ -130,33 +135,35 @@ npx wrangler secret put DOC_URL_PREFIX
 
 **完成授权**
 
-回到飞书后台，把 `https://你的Worker域名/auth/callback` 填进 **安全设置 → 重定向 URL**（末尾不要斜杠），然后浏览器打开：
+回到[飞书配置第 3 至 5 步](docs/feishu-setup.md)，添加 `https://你的Worker域名/auth/callback` 作为重定向地址，发布应用版本，等待审批通过后用浏览器打开以下地址。
 
 ```
 https://你的Worker域名/auth/start
 ```
 
-同意授权后访问 `/auth/status`，确认 `"authorized": true`。用户授权会过期：访问令牌 2 小时（自动续），刷新令牌 30 天，**连续 30 天不用才会掉**。授权失效时默认改用应用身份兜底（响应带 `identity=app`、`fallback=true`，并自动把 `OWNER_OPEN_ID` 加成可管理）；设 `ALLOW_APP_FALLBACK=false` 则改为直接返回 `USER_AUTH_REQUIRED`。
+同意授权后访问 `/auth/status`，核对 `authorized` 和实际所需权限。授权失效时访问 `/auth/start`。代码默认允许应用代写，按上面的首次配置显式关闭后，未授权请求会返回 `USER_AUTH_REQUIRED`。
 
 ### 3️⃣ 生成你的技能文件
 
 仓库里的 `skills/` 是模板，地址和密钥写的是 `{{WORKER_URL}}` / `{{API_KEY}}` 占位符。填好 `.env` 后一条命令生成可直接用的版本：
 
-```bash
-cd ..            # 回到仓库根目录
-cp .env.example .env
-# 编辑 .env，填入你的 WORKER_URL 和 API_KEY
-npm run gen
+从 `worker` 目录返回仓库根目录。仅在没有 `.env` 时复制模板。
+
+```powershell
+Set-Location -LiteralPath ..
+if (-not (Test-Path -LiteralPath '.env')) {
+    Copy-Item -LiteralPath '.env.example' -Destination '.env'
+}
 ```
 
-生成到 `dist/skills/`。
+用编辑器填写 `WORKER_URL` 和 `API_KEY`，保存后执行 `npm.cmd run gen`。生成结果位于 `dist/skills/`，包含私密配置。再次生成会覆盖同名成品，请在 `skills/` 中维护模板。
 
 ### 4️⃣ 安装技能
 
 | 平台 | 安装方式 |
 |:---|:---|
 | **Claude Code** | 复制 `dist/skills/claude/SKILL.md` → `~/.claude/skills/feishu-doc-writer/SKILL.md` |
-| **Codex** | 复制 `dist/skills/codex/SKILL.md` → `~/.codex/skills/feishu-doc-writer/SKILL.md`，并在 `~/.codex/config.toml` 开启 `[features]` 下的 `skills = true` |
+| **Codex** | 复制 `dist/skills/codex/SKILL.md` 到 `~/.codex/skills/feishu-doc-writer/SKILL.md` |
 | **Grok** | Grok App →「创建技能」→ 上传 `dist/skills/grok/SKILL.md` |
 | **ChatGPT** | GPTs → Create a GPT → Actions → 粘贴 `dist/skills/chatgpt/openapi.yaml`，鉴权选 API Key / Custom / Header `x-api-key`。详见 [`skills/chatgpt/instructions.md`](skills/chatgpt/instructions.md) |
 
@@ -184,7 +191,7 @@ npm run gen
 | ✅ **一定要设 `API_KEY`** | 不设的话接口裸奔。生成一串随机值：<br>`node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"` |
 | ✅ **别提交 `dist/` 和 `.env`** | 里面是填好真实密钥的技能文件。`.gitignore` 已经排除，别手动加回来 |
 | ✅ **ChatGPT 的 GPT 设 Only me** | 设成 Public 等于把你的云盘写权限公开给所有人 |
-| 🔄 **换密钥** | `npx wrangler secret put API_KEY` → 改 `.env` → `npm run gen` → 重装技能 |
+| 换密钥 | 在 `worker` 目录更新 `API_KEY`，再回仓库根目录更新 `.env` 并重新生成技能。同步更新实际客户端的鉴权设置和已连接服务的后端密钥 |
 
 ---
 
@@ -196,6 +203,7 @@ feishu-ai-writer/
 │   ├── worker.js            Worker 主入口
 │   ├── base.js              多维表格功能
 │   ├── docs-extra.js        历史版本、评论、文件夹与移动、导出 PDF/Word
+│   ├── image-insert.js      浏览器插图和换图接口，浏览器脚本需另外安装
 │   ├── wrangler.toml        部署配置，KV id 需自己填
 │   └── package.json
 ├── skills/                  技能模板（含 {{占位符}}）
@@ -247,7 +255,7 @@ curl -X POST "https://你的Worker域名/" \
 }
 ```
 
-成功响应的 `identity` 有两种：`user` 表示用你本人身份（文档归你）；`app` 表示用户授权已失效、本次由应用身份兜底，此时响应还会带 `fallback: true`、`permission_granted` 和 `auth_url`，`permission_granted: true` 说明已自动把你加成「可管理」。设 `ALLOW_APP_FALLBACK=false` 关闭兜底后，授权失效会返回 HTTP 401、`code: "USER_AUTH_REQUIRED"` 和 `auth_url`，不会写入任何文档。
+`identity` 表示本次操作使用的身份。`user` 为用户，`app` 为应用。应用代写时新建的文档归应用，只有 `permission_granted=true` 才能确认管理权限已授予指定用户。若 `image_failed` 大于 0，按 `image_errors` 核对缺图，避免重复写入已成功的正文。
 
 </details>
 
@@ -279,11 +287,11 @@ curl -X POST "https://你的Worker域名/" \
 </details>
 
 <details>
-<summary><b><code>99991672</code> — 应用权限不足</b></summary>
+<summary><b><code>99991672</code> 权限不足</b></summary>
 
 <br>
 
-用户授权的权限范围不足，或者当前用户没有这篇文档的相应权限。核对权限后发布应用版本并重新授权。
+先核对实际调用身份、错误中列出的权限和目标文档访问权。新增权限后发布应用版本，涉及用户权限时重新授权。
 
 </details>
 
@@ -292,7 +300,7 @@ curl -X POST "https://你的Worker域名/" \
 
 <br>
 
-技能里的 `x-api-key` 和你 `wrangler secret put API_KEY` 时设的对不上。
+先检查返回内容。`USER_AUTH_REQUIRED` 表示需要重新授权。若提示调用密钥不匹配，核对客户端的 `x-api-key` 和主服务的 `API_KEY`。
 
 </details>
 

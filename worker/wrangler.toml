@@ -7,7 +7,9 @@ workers_dev = true
 # 密钥不要写在这个文件里！用 wrangler secret put 逐一设置：
 #   npx wrangler secret put FEISHU_APP_ID      飞书自建应用 App ID（必填）
 #   npx wrangler secret put FEISHU_APP_SECRET  飞书自建应用 App Secret（必填）
-#   npx wrangler secret put API_KEY            调用鉴权密钥（强烈建议设置）
+#   npx wrangler secret put API_KEY            请在写入飞书凭据前设置，供客户端鉴权
+#   npx wrangler secret put ALLOW_APP_FALLBACK 新部署建议填 false，授权失效时停止写入
+#   npx wrangler secret put OWNER_OPEN_ID      如需应用代写，先设置自己在该飞书应用下的用户编号
 #
 # 强烈建议也设（否则返回的文档链接点不开）：
 #   npx wrangler secret put DOC_URL_PREFIX
@@ -15,6 +17,7 @@ workers_dev = true
 #   （打开任意一篇自己的飞书文档，看地址栏取前半截）
 #
 # 可选：
+#   IMAGE_KEY          可选，浏览器脚本插图专用密钥，只能插图和换掉配图位下方的旧图；不设置则插图入口关闭
 #   FEISHU_BASE_URL   默认 https://open.feishu.cn（Lark 国际版改成 https://open.larksuite.com）
 # ============================================================
 

@@ -1,5 +1,6 @@
 import { BASE_ACTIONS, handleBaseAction } from './base.js';
 import { EXTRA_ACTIONS, handleExtraAction } from './docs-extra.js';
+import { handleImageInsert } from './image-insert.js';
 
 /**
  * AI 对话总结写入飞书在线文档 — Cloudflare Worker
@@ -38,6 +39,7 @@ import { EXTRA_ACTIONS, handleExtraAction } from './docs-extra.js';
  *   FEISHU_APP_ID     必填，飞书自建应用 App ID
  *   FEISHU_APP_SECRET 必填，飞书自建应用 App Secret
  *   API_KEY           可选，设置后调用必须带 x-api-key 请求头，防止接口被滥用
+ *   IMAGE_KEY         可选，浏览器脚本插图专用密钥（x-image-key），只能插图；不设置则 /image-insert 关闭
  *   FEISHU_BASE_URL   可选，默认 https://open.feishu.cn（国际版可改为 https://open.larksuite.com）
  *   DOC_URL_PREFIX    可选，返回文档链接前缀，默认 https://feishu.cn/docx/
  * KV 绑定：
@@ -45,8 +47,8 @@ import { EXTRA_ACTIONS, handleExtraAction } from './docs-extra.js';
  *
  * 身份策略（混合模式）：
  *   1) 优先用户身份：create 的新文档直接落在用户云盘，天然可编辑；
- *   2) 用户授权失效时（默认）改用应用身份兜底：文档归应用，但立即把 OWNER_OPEN_ID
- *      指定的用户加成 full_access（可管理），并在响应里返回 identity=app / fallback=true / auth_url；
+ *   2) 用户授权失效时默认改用应用身份。应用创建的文档归应用所有，若设置了 OWNER_OPEN_ID，
+ *      会尝试授予该用户管理权限。以响应中的 permission_granted 为准。
  *      绝不"悄悄换身份"——换了一定看得见。
  *   3) 环境变量 ALLOW_APP_FALLBACK=false 可关闭兜底，改为直接返回 401 USER_AUTH_REQUIRED。
  *
@@ -73,9 +75,9 @@ const TOKEN_EXPIRE_MARGIN_SECONDS = 300;
 
 // ---- 兜底身份（应用身份）配置 ----
 // 用户授权失效时是否允许应用身份代写。设环境变量 ALLOW_APP_FALLBACK=false 可关闭兜底（关闭后直接拒绝）。
-// 兜底时会把 OWNER_OPEN_ID 指定的用户加成 full_access（可管理），并在响应里标记 identity=app。
+// 公开版按部署者配置的 OWNER_OPEN_ID 授予管理权限。
 // 教训：兜底本身没错，错在"悄悄换身份 + 不补权限"，会造出用户只能读、不能改的文档。
-const DEFAULT_OWNER_OPEN_ID = 'ou_e9c4837f3984a02f28efae559baa9824';
+// 未设置编号时不向任何默认账号授权。
 
 function appFallbackEnabled(env) {
   const raw = env && env.ALLOW_APP_FALLBACK !== undefined ? String(env.ALLOW_APP_FALLBACK) : 'true';
@@ -84,7 +86,7 @@ function appFallbackEnabled(env) {
 }
 
 function configuredOwnerOpenId(env) {
-  return (env && env.OWNER_OPEN_ID) || DEFAULT_OWNER_OPEN_ID;
+  return (env && env.OWNER_OPEN_ID) || '';
 }
 
 // 表格块类型（转换结果中的表格必须清理 merge_info 字段，否则写入报错）
@@ -131,7 +133,7 @@ export default {
           precise: 'insert_after 插到锚点下方；delete_range 删除指定段/节；replace_range 把指定段（mode=section 时整节）替换为新内容。必须提供 after/target 或 block_id。找不到锚点不会改文档，也不会改成 append/replace',
           extra: 'history_list/history_revert/history_revert_status 历史版本；comment_list/comment_add/comment_reply 评论；folder_create/move/move_status 文件夹与移动；doc_export/doc_export_status/doc_export_download 导出 PDF/Word',
           auth: 'GET /auth/status 查看授权，GET /auth/start 开始授权',
-          identity: '优先用户身份；用户授权失效时默认用应用身份兜底（响应带 identity=app / fallback=true / auth_url，并自动把 OWNER_OPEN_ID 加成可管理）；设 ALLOW_APP_FALLBACK=false 可关闭兜底',
+          identity: '优先使用用户身份。授权失效时默认允许应用代写，新建文档的管理权限请核对 permission_granted。设 ALLOW_APP_FALLBACK=false 可关闭代写。',
         });
       }
 
@@ -157,6 +159,16 @@ export default {
           await env.FEISHU_USER_TOKEN.delete(KV_USER_TOKEN).catch(() => {});
         }
         return json({ success: true, message: '已清除授权，请重新访问 /auth/start 授权' });
+      }
+
+      // ---- 浏览器脚本插图：单独密钥，只能查位置和插入图片 ----
+      if (url.pathname === '/image-insert') {
+        if (request.method !== 'POST') return json({ success: false, message: '插图只接受 POST 请求' }, 405);
+        if (!env.IMAGE_KEY) return json({ success: false, code: 'DISABLED', message: '服务未设置 IMAGE_KEY，插图入口未开启' }, 503);
+        if (request.headers.get('x-image-key') !== env.IMAGE_KEY) {
+          return json({ success: false, code: 'BAD_KEY', message: '插图密钥无效' }, 401);
+        }
+        return await routeImageInsert(env, request, url);
       }
 
       // ---- 调试：返回文档原始块结构（要求 x-api-key）---- 已移除（安全收尾；图片能力已确认）
@@ -192,6 +204,44 @@ export default {
     }
   },
 };
+
+// ==================== 浏览器脚本插图 ====================
+
+async function routeImageInsert(env, request, url) {
+  const form = await request.formData().catch(() => null);
+  if (!form) return json({ success: false, code: 'BAD_REQUEST', message: '请求体必须是表单格式' }, 400);
+  const documentId = extractDocumentId(form.get('document') || '');
+  if (!documentId || !/^[A-Za-z0-9]+$/.test(documentId)) {
+    return json({ success: false, code: 'BAD_REQUEST', message: '文档链接不正确' }, 400);
+  }
+  // 只用用户身份：应用身份多半没有用户文档的权限，失败原因会让人看不懂
+  const token = await getValidUserAccessToken(env);
+  if (!token) {
+    return json({ success: false, code: 'USER_AUTH_REQUIRED', message: '飞书授权已失效，请重新授权后再插图', auth_url: `${url.origin}/auth/start` }, 401);
+  }
+  const result = await handleImageInsert(form, {
+    token, documentId,
+    url: `${env.DOC_URL_PREFIX || 'https://feishu.cn/docx/'}${documentId}`,
+    api: (path, options) => feishuFetch(env, path, options),
+    listAllBlocks: (id) => listAllBlocks(env, token, id),
+    listChildIds: (id, parent) => listChildIds(env, token, id, parent),
+    deleteChildRange: (id, parent, a, b) => deleteChildRange(env, token, id, parent, a, b),
+    uploadImage: (bytes, type, node) => uploadMediaBytes(env, token, bytes, type, 'docx_image', node),
+    findAnchor, blockPlainText, headingLevel,
+  });
+  return json(result, result.success ? 200 : 400);
+}
+
+// 图片写入失败必须让调用方看见。正文已写入，仍返回 success，避免 AI 重试时重复写一遍正文。
+function applyImageReport(result, report) {
+  const failed = (report || []).filter((r) => r.error);
+  if (failed.length) {
+    result.image_failed = failed.length;
+    result.image_errors = failed;
+    result.message += `；但有 ${failed.length} 张图片写入失败，文档里可能留有空图框，请不要告诉用户图片已插入`;
+  }
+  return result;
+}
 
 // ==================== 核心逻辑 ====================
 
@@ -408,12 +458,13 @@ async function handleWrite(env, body = {}) {
   }
 
   // ---- 写入内容（append / replace 都追加到文档末尾）----
+  let imageReport = [];
   if (blocks.length > 0) {
     await insertBlocks(env, docToken, documentId, blocks, firstLevelIds);
     // 图片：飞书正确时序 = 先建 image 块 → 上传素材（parent_node=真实块id）→ replace_image 设 token。
     // 必须放在 insertBlocks 之后，否则 parent_node 指向的块还不存在，上传失败。
     if (format === 'html') {
-      await hydrateAndPatchImages(env, docToken, documentId, blocks, content);
+      imageReport = await hydrateAndPatchImages(env, docToken, documentId, blocks, content);
     }
   }
 
@@ -459,6 +510,7 @@ async function handleWrite(env, body = {}) {
     identity,
     message: `${actionText}文档「${title || documentId}」`,
   };
+  applyImageReport(result, imageReport);
   if (fallback) {
     const granted = !!(grantResult && grantResult.ok);
     result.fallback = true;
@@ -1651,8 +1703,6 @@ async function hydrateAndPatchImages(env, token, documentId, blocks, html) {
  * 使用的 <token> 与文档写入身份一致，始终是用户令牌。
  */
 async function uploadMedia(env, token, url, parentType, parentNode) {
-  const base = env.FEISHU_BASE_URL || FEISHU_DEFAULT_BASE;
-
   // 1) 取图片字节：base64 数据图直接解码；http(s) 图下载
   let bytes, contentType;
   if (url.startsWith('data:')) {
@@ -1670,6 +1720,12 @@ async function uploadMedia(env, token, url, parentType, parentNode) {
     bytes = await imgResp.arrayBuffer();
     contentType = imgResp.headers.get('content-type') || 'image/png';
   }
+  return await uploadMediaBytes(env, token, bytes, contentType, parentType, parentNode);
+}
+
+/** 把图片字节上传到飞书，返回 file_token；失败抛出带错误码的异常 */
+async function uploadMediaBytes(env, token, bytes, contentType, parentType, parentNode) {
+  const base = env.FEISHU_BASE_URL || FEISHU_DEFAULT_BASE;
   const ext = (contentType.split('/')[1] || 'png').split(';')[0] || 'png';
   const fileName = `img_${Date.now()}.${ext}`;
   const assetType = parentType === 'docx_image' ? '1' : '1'; // docx_image 对应 media_type=1（图片）
@@ -2638,7 +2694,8 @@ async function handlePreciseEdit(env, ctx) {
     if (format === 'html') await enrichHtmlBlocks(env, docToken, blocks, content);
     const insertIndex = endIdx + 1 >= childIds.length ? -1 : endIdx + 1;
     await insertBlocks(env, docToken, document_id, blocks, firstLevelIds, { parent_id: parentId, index: insertIndex });
-    if (format === 'html') await hydrateAndPatchImages(env, docToken, document_id, blocks, content);
+    let imageReport = [];
+    if (format === 'html') imageReport = await hydrateAndPatchImages(env, docToken, document_id, blocks, content);
     const replaced = childIds.slice(idx, endIdx + 1).map((id) => ({ block_id: id, text: blockPlainText(byId.get(id)) }));
     try {
       await deleteChildRange(env, docToken, document_id, parentId, idx, endIdx + 1);
@@ -2648,12 +2705,12 @@ async function handlePreciseEdit(env, ctx) {
         message: `新内容已插入到「${found.text}」之后，但删除旧内容失败（${err.message}）；文档里新旧内容同时存在，请用 delete_range 删除旧内容`,
       };
     }
-    return {
+    return applyImageReport({
       success: true, action, document_id, url, identity,
       block_count: blocks.length, replaced_count: replaced.length, replaced,
       anchor: { block_id: anchor.block_id, text: found.text },
       message: `已把「${found.text}」起共 ${replaced.length} 个块替换为新内容，其余内容未动`,
-    };
+    }, imageReport);
   }
 
   if (action === 'delete_range') {
@@ -2696,6 +2753,7 @@ async function handlePreciseEdit(env, ctx) {
     await enrichHtmlBlocks(env, docToken, blocks, content);
   }
   let insertIndex = idx + 1;
+  let imageReport = [];
   if (insertIndex >= childIds.length) insertIndex = -1;
   if (blocks.length > 0) {
     await insertBlocks(env, docToken, document_id, blocks, firstLevelIds, {
@@ -2703,10 +2761,10 @@ async function handlePreciseEdit(env, ctx) {
       index: insertIndex,
     });
     if (format === 'html') {
-      await hydrateAndPatchImages(env, docToken, document_id, blocks, content);
+      imageReport = await hydrateAndPatchImages(env, docToken, document_id, blocks, content);
     }
   }
-  return {
+  return applyImageReport({
     success: true,
     action,
     document_id,
@@ -2716,7 +2774,7 @@ async function handlePreciseEdit(env, ctx) {
     after: { block_id: anchor.block_id, text: found.text, index: idx },
     insert_index: insertIndex,
     message: `已插入到「${found.text}」下方，原文未覆盖`,
-  };
+  }, imageReport);
 }
 
 async function listAllBlocks(env, token, documentId) {

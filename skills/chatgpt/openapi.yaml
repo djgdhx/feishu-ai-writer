@@ -7,7 +7,7 @@ info:
   description: 创建和查询飞书文档、画板与多维表格，支持多维表格记录筛选及文件导入导出
   version: 1.3.0
 servers:
-  - url: {{WORKER_URL}}
+  - url: "{{WORKER_URL}}"
 paths:
   /:
     post:
@@ -29,7 +29,7 @@ paths:
         - folder_create / move / move_status：新建文件夹、移动文档或文件夹
         - doc_export / doc_export_status / doc_export_download：把文档导出为 PDF 或 Word 并下载
         document_id 可以是纯 ID 或完整飞书文档链接。
-        优先使用飞书用户身份。用户授权失效且服务端允许兜底时，可能返回 identity=app；应展示 auth_url 并告知用户资源归应用所有。若返回 USER_AUTH_REQUIRED，应停止操作并向用户展示 auth_url。
+        优先使用飞书用户身份。identity=app 表示使用应用身份，新建的资源归应用。核对 permission_granted 并提供 auth_url。收到 USER_AUTH_REQUIRED 时停止操作并提示重新授权。若 image_failed 大于 0，读回后仅补缺图。
       requestBody:
         required: true
         content:
@@ -263,7 +263,7 @@ paths:
                   identity:
                     type: string
                     enum: [user, app]
-                    description: user=本人身份（文档落在你的云盘）；app=用户授权失效时的兜底身份（文档归应用，已自动把用户加成可管理）
+                    description: user 表示本人操作，app 表示应用代写。新建文档的管理权限需核对 permission_granted。
                   fallback:
                     type: boolean
                     description: identity=app 时为 true，表示本次由应用身份兜底完成
@@ -296,6 +296,14 @@ paths:
                     description: board_read 的画板节点
                   message:
                     type: string
+                  image_failed:
+                    type: integer
+                    description: 未成功插入的图片数量，有失败时返回
+                  image_errors:
+                    type: array
+                    description: 图片失败详情，正文可能已写入
+                    items:
+                      type: object
         "401":
           description: 调用密钥错误；或飞书用户授权缺失/过期且应用身份兜底已关闭（返回 USER_AUTH_REQUIRED + auth_url，不会写入文档）
           content:

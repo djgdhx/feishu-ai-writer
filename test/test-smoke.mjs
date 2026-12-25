@@ -303,7 +303,7 @@ const kvStore = { user_token: JSON.stringify({
   expires_at: Math.floor(Date.now() / 1000) + 7200,
   refresh_expires_at: Math.floor(Date.now() / 1000) + 2592000,
 }) };
-const env = { FEISHU_APP_ID: 'app', FEISHU_APP_SECRET: 'secret', FEISHU_USER_TOKEN: makeKV(kvStore) };
+const env = { OWNER_OPEN_ID: 'ou_test_owner', FEISHU_APP_ID: 'app', FEISHU_APP_SECRET: 'secret', FEISHU_USER_TOKEN: makeKV(kvStore) };
 
 function makeRequest(method, url, { headers = {}, body } = {}) {
   return new Request(url, {
@@ -511,7 +511,7 @@ console.log('11) 用户授权失效：严格模式拒绝，兜底模式用应用
   const fbCreate = calls.find((c) => c.method === 'POST' && c.u.endsWith('/open-apis/docx/v1/documents'));
   check('兜底：创建文档使用应用令牌', !!fbCreate && fbCreate.headers.Authorization === 'Bearer t_123');
   const grant = calls.find((c) => c.method === 'POST' && c.u.includes('/open-apis/drive/v1/permissions/'));
-  check('兜底：把 OWNER_OPEN_ID 加成 full_access', !!grant && grant.body.perm === 'full_access' && grant.body.member_id === 'ou_e9c4837f3984a02f28efae559baa9824' && grant.body.member_type === 'openid');
+  check('兜底：把 OWNER_OPEN_ID 加成 full_access', !!grant && grant.body.perm === 'full_access' && grant.body.member_id === env.OWNER_OPEN_ID && grant.body.member_type === 'openid');
 
   calls.length = 0;
   const fbRead = await worker.fetch(makeRequest('POST', 'https://test/', { body: { action: 'read', document_id: 'doc_exist' } }), env);
@@ -522,7 +522,7 @@ console.log('11) 用户授权失效：严格模式拒绝，兜底模式用应用
   const envOwner = { ...env, OWNER_OPEN_ID: 'ou_custom_owner' };
   await worker.fetch(makeRequest('POST', 'https://test/', { body: { action: 'create', title: 'X', content: 'y' } }), envOwner);
   const grantCustom = calls.find((c) => c.method === 'POST' && c.u.includes('/open-apis/drive/v1/permissions/'));
-  check('兜底：OWNER_OPEN_ID 可覆盖默认值', !!grantCustom && grantCustom.body.member_id === 'ou_custom_owner');
+  check('兜底：OWNER_OPEN_ID 可按环境指定', !!grantCustom && grantCustom.body.member_id === 'ou_custom_owner');
 
   // 状态接口要能看出兜底开没开
   kvStore['user_token'] = JSON.stringify({ access_token: 'user_tok_1', refresh_token: 'refresh_1', expires_at: Math.floor(Date.now() / 1000) + 7200, refresh_expires_at: Math.floor(Date.now() / 1000) + 2592000 });

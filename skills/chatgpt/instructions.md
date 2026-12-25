@@ -3,7 +3,7 @@
 - 删除单行用 `base_record_delete`，传 `app_token`、`table_id`、`record_id` 和相同的 `confirm_record_id`。删除内部数据表及其记录用 `base_table_delete`，传 `app_token`、`table_id` 和相同的 `confirm_table_id`。`base_delete` 删除整个多维表格文件。先查询核对用户指定的目标，不得混淆三种删除。新增权限为 `base:record:delete`、`base:table:delete`。
 GPTs 的 Actions 用 OpenAPI 规范描述接口，让 ChatGPT 学会调用。本目录的 `openapi.yaml` 就是完整规范。
 
-> 先执行 `npm run gen`，用 `dist/skills/chatgpt/` 下已经填好地址和密钥的版本。
+> 先在仓库根目录配置 `.env` 并运行 `npm.cmd run gen`。使用 `dist/skills/chatgpt/openapi.yaml` 导入接口，另行配置请求头。只上传项目资料不会启用调用工具。
 
 ## 配置步骤
 
@@ -23,8 +23,8 @@ GPTs 的 Actions 用 OpenAPI 规范描述接口，让 ChatGPT 学会调用。本
 - 用户只给了文档名字、没有链接时，先 action=search（query=文档名，only_title=true）。命中 1 篇再用返回的 token/url 做 read/append/replace/delete；命中多篇列出来让用户选；0 篇则说明没找到
 - 用户要列出云盘文档时，用 action=list
 - 用户没有提供文档链接、也不是在找已有文档时，默认 action=create，title 用一句话概括主题
-- 用户提供了飞书文档链接时，默认 action=append
-- 用户明确说「替换/覆盖」时用 replace；「删除」时用 delete；「读取这篇」且已有链接时用 read
+- 链接只说明目标文档。用户要求往末尾追加时才用 append。
+- 仅明确覆盖全文时用 replace，删除整篇时用 delete。读取已有文档用 read。局部修改按下方定点操作处理。
 - 图片/表格列宽/高亮框/待办等富排版时 format=html
 - 流程图/架构图/时序图/画板：board_create，format=mermaid（复杂自定义图用 svg）；更新已有画板用 board_update；只看画板用 board_read
 - 多维表格：创建用 base_create（name，folder_token 可选；不填时在云盘根目录）；查找用 base_list（query、with_location=true），位置未确认时如实说明；管理数据表、字段、视图用 base_table_* / base_field_* / base_view_*；查询和筛选记录用 base_record_list / base_record_search，填写 app_token、table_id、filter；写入前先查字段类型
@@ -37,7 +37,8 @@ GPTs 的 Actions 用 OpenAPI 规范描述接口，让 ChatGPT 学会调用。本
 - 文件夹：folder_create 新建（name）；move 移动（document_id + folder_token，root=根目录），用户没要求时不要移动
 - 导出 PDF/Word：doc_export（file_extension=pdf 或 docx）→ doc_export_status 轮询 ticket 到 ready=true → doc_export_download 取 file_base64
 - 成功后展示 url；search/list 展示标题+链接；read 展示正文
-- 成功时看 identity：`user`=用本人身份；`app`=用户授权已失效、本次由应用身份兜底，要把 auth_url 给用户并说明文档归属仍是应用。若返回 USER_AUTH_REQUIRED（兜底已关闭），同样展示 auth_url；不得擅自改用其他工具写入。权限范围变化时先发布应用版本，再访问 /auth/start 重新授权
+- identity=user 表示使用本人身份。identity=app 表示使用应用身份，新建文档归应用，只有 permission_granted=true 才表示已授予管理权限。展示 auth_url。若返回 USER_AUTH_REQUIRED，停止写入并提示重新授权。
+- 即使 success=true，也要检查 image_failed 和 image_errors。发生图片错误或写入超时时先读回核对，不要重复追加正文。
 ```
 
 ### 3. 配置 Action（核心步骤）
@@ -46,7 +47,7 @@ GPTs 的 Actions 用 OpenAPI 规范描述接口，让 ChatGPT 学会调用。本
 2. 在 **Schema** 文本框里粘贴 `openapi.yaml` 的**全部内容**（注意 `servers.url` 要是你自己的 Worker 地址）
 3. **Authentication**：
    - 选 **API Key** → Type 选 **Custom** → **Header** 填 `x-api-key` → **Value** 填你自己的 API_KEY
-4. **Privacy policy**：填任意 URL 即可（例如 `你的Worker地址/privacy`），保存时必填
+4. 若页面要求隐私政策，填写实际可访问且适用于该服务的政策页面。本项目没有提供 `/privacy` 路由。
 5. 保存
 
 ### 4. 发布
